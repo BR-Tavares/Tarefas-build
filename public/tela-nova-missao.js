@@ -2,7 +2,7 @@
 
 import { esc, mostrarAviso } from './dom.js';
 import { hojeSP } from './feriados.js';
-import { situacao } from './analise.js';
+import { situacao, diasUteis, somaDiasUteis } from './analise.js';
 import { montarObjetosAnalise } from './adaptador.js';
 import { db, doc, setDoc, updateDoc, collection } from './firebase-config.js';
 
@@ -37,10 +37,11 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
 
   const m = missaoExistente || {
     titulo: '',
-    responsavelEmail: membrosAtivos[0]?.email || '',
+    responsavelEmail: opcoes.responsavelPadrao || membrosAtivos[0]?.email || '',
     docsUrl: '',
     pastaUrl: '',
     dataEstimada: '',
+    prazoDias: null,
     descricao: {
       necessidade: '',
       resultadoEsperado: '',
@@ -55,6 +56,14 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
       consultarAntes: [],
     },
   };
+
+  // Prazo inicial do formulário: o prazo em dias da missão; para missões antigas, só com data,
+  // converte a data em dias úteis a contar da emissão.
+  const prazoInicial = Number.isFinite(m.prazoDias)
+    ? m.prazoDias
+    : m.dataEstimada && (m.emitidaEm || hojeSP()) < m.dataEstimada
+    ? diasUteis(m.emitidaEm || hojeSP(), m.dataEstimada, equipe?.feriados || [])
+    : '';
 
   const criteriosIniciais =
     m.descricao?.criterios?.length > 0
@@ -155,8 +164,8 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div class="campo-form">
               <label for="mis-responsavel">Responsável único</label>
-              <select id="mis-responsavel" class="select" required>
-                <option value="">Selecione...</option>
+              <select id="mis-responsavel" class="select">
+                <option value="">Sem responsável ainda (só como rascunho)</option>
                 ${membrosAtivos
                   .map(
                     (p) => `
@@ -169,15 +178,16 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
               </select>
             </div>
             <div class="campo-form">
-              <label for="mis-data">Data estimada (estimativa, não cobrança)</label>
-              <input id="mis-data" class="input" type="date" value="${esc(m.dataEstimada)}" required />
+              <label for="mis-prazo">Prazo estimado, em dias úteis (a contar da emissão)</label>
+              <input id="mis-prazo" class="input" type="number" min="1" max="365" step="1" value="${esc(prazoInicial)}" required />
+              <div class="secao-sub" style="font-size:11px;margin-top:2px;">É uma estimativa. O responsável pode ajustá-la; ela nunca muda sozinha.</div>
             </div>
           </div>
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div class="campo-form">
-              <label for="mis-docs">Link do Docs (opcional)</label>
-              <input id="mis-docs" class="input" type="url" value="${esc(m.docsUrl || '')}" placeholder="https://docs.google.com/..." />
+              <label for="mis-docs">Link do PDF da descrição da missão (opcional; é cópia de consulta, a folha prevalece)</label>
+              <input id="mis-docs" class="input" type="url" value="${esc(m.docsUrl || '')}" placeholder="https://drive.google.com/... (PDF na pasta do responsável)" />
             </div>
             <div class="campo-form">
               <label for="mis-pasta">Link da Pasta no Drive (opcional)</label>
@@ -201,28 +211,28 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
           </div>
 
           <hr class="divisor" />
-          <h3 class="secao-titulo" style="margin-bottom:8px;">Requisitos da tarefa (limites globais à missão)</h3>
+          <h3 class="secao-titulo" style="margin-bottom:8px;">Requisitos da tarefa (como o trabalho deve ser conduzido)</h3>
 
           <div class="campo-form">
-            <label for="mis-precisa" style="color:var(--green);">PRECISA ACONTECER (um por linha)</label>
-            <textarea id="mis-precisa" class="textarea" placeholder="Ex.: Registrar todas as leituras, inclusive as descartadas, com o motivo.">${esc(arrayParaLinhas(m.requisitos?.precisa))}</textarea>
+            <label for="mis-precisa" style="color:var(--green);">REQUISITOS: DEVE (um por linha, começando com "Deve")</label>
+            <textarea id="mis-precisa" class="textarea" placeholder="Ex.: Deve registrar todas as leituras, inclusive as descartadas, com o motivo.">${esc(arrayParaLinhas(m.requisitos?.precisa))}</textarea>
           </div>
 
           <div class="campo-form">
-            <label for="mis-naopode" style="color:var(--red);">NÃO PODE ACONTECER (um por linha)</label>
-            <textarea id="mis-naopode" class="textarea" placeholder="Ex.: Usar solo de outra classe textural.">${esc(arrayParaLinhas(m.requisitos?.naoPode))}</textarea>
+            <label for="mis-naopode" style="color:var(--red);">REQUISITOS: NÃO DEVE (um por linha, começando com "Não deve")</label>
+            <textarea id="mis-naopode" class="textarea" placeholder="Ex.: Não deve usar solo de outra classe textural.">${esc(arrayParaLinhas(m.requisitos?.naoPode))}</textarea>
           </div>
 
           <hr class="divisor" />
           <div class="campo-form">
             <label for="mis-entrega">Formato da entrega</label>
-            <div class="ajuda">O quê, em que formato e onde (padrão: na pasta da missão).</div>
+            <div class="ajuda">Documento Google criado pelo responsável, na pasta dele, nome "MS-xxx – título – ENTREGA". Descreva o tipo (Docs ou Sheets) e o conteúdo.</div>
             <input id="mis-entrega" class="input" type="text" value="${esc(m.descricao?.entrega || '')}" required />
           </div>
 
           <div class="campo-form">
-            <label>Critérios de conclusão da entrega (até 3 critérios objetivos — avaliados na revisão)</label>
-            <div class="ajuda">Escreva a condição clara para o trabalho ser aceito.</div>
+            <label>Critérios de conclusão (até 3, verificáveis olhando o resultado entregue)</label>
+            <div class="ajuda">O que se confere na entrega vai aqui. O que limita a conduta durante o trabalho vai em Requisitos. Não repita o mesmo item nos dois.</div>
             <div id="lista-criterios" style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
               ${[0, 1, 2]
                 .map((idx) => {
@@ -247,8 +257,8 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
               ehAlteracao
                 ? `<button type="submit" data-acao="alterar" class="btn btn-primario">Salvar alteração (v${(m.versao || 1) + 1})</button>`
                 : `
-                  <button type="submit" data-acao="rascunho" class="btn btn-outline-azul">Salvar rascunho</button>
-                  <button type="submit" data-acao="emitir" class="btn btn-primario">Emitir missão</button>
+                  <button type="submit" data-acao="rascunho" class="btn btn-outline-azul" title="Fica invisível para o responsável até você emitir">Salvar como rascunho</button>
+                  <button type="submit" data-acao="emitir" class="btn btn-primario" title="Emite imediatamente na folha do responsável">Emitir missão agora</button>
                 `
             }
           </div>
@@ -339,7 +349,15 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
     e.preventDefault();
     const titulo = root.querySelector('#mis-titulo').value.trim();
     const responsavelEmail = root.querySelector('#mis-responsavel').value.trim().toLowerCase();
-    const dataEstimada = root.querySelector('#mis-data').value.trim();
+    if (!responsavelEmail && acaoClicada !== 'rascunho') {
+      mostrarAviso('Escolha o responsável para emitir. Sem responsável, salve como rascunho.', 'erro');
+      return;
+    }
+    const prazoDias = parseInt(root.querySelector('#mis-prazo').value, 10);
+    if (!Number.isInteger(prazoDias) || prazoDias < 1) {
+      mostrarAviso('Informe o prazo estimado em dias úteis (mínimo 1).', 'erro');
+      return;
+    }
     const docsUrl = root.querySelector('#mis-docs').value.trim();
     const pastaUrl = root.querySelector('#mis-pasta').value.trim();
     const necessidade = root.querySelector('#mis-necessidade').value.trim();
@@ -380,7 +398,7 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
         // Identifica quais blocos mudaram para marcar "mudou na vN" na folha
         const mudaram = [];
         if (m.titulo !== titulo) mudaram.push('titulo');
-        if (m.dataEstimada !== dataEstimada) mudaram.push('dataEstimada');
+        if (prazoInicial !== prazoDias) mudaram.push('prazoDias');
         if (m.responsavelEmail !== responsavelEmail) mudaram.push('responsavelEmail');
         if ((m.descricao?.necessidade || '') !== necessidade) mudaram.push('necessidade');
         if ((m.descricao?.resultadoEsperado || '') !== resultadoEsperado) mudaram.push('resultadoEsperado');
@@ -396,7 +414,8 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
         await updateDoc(missaoRef, {
           titulo,
           responsavelEmail,
-          dataEstimada,
+          prazoDias,
+          dataEstimada: m.emitidaEm ? somaDiasUteis(m.emitidaEm, prazoDias, equipe?.feriados || []) : '',
           docsUrl,
           pastaUrl,
           linksEm: agoraIso,
@@ -453,7 +472,8 @@ export function renderizarTelaNovaMissao(root, estadoApp, opcoes = {}) {
         pastaUrl,
         linksEm: agoraIso,
         emitidaEm,
-        dataEstimada,
+        prazoDias,
+        dataEstimada: emitidaEm ? somaDiasUteis(emitidaEm, prazoDias, equipe?.feriados || []) : '',
         versao: versaoInicial,
         camposMudaramUltimaVersao: [],
         descricao: { necessidade, resultadoEsperado, tarefa, entrega, criterios, insumos },

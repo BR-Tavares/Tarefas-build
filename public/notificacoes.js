@@ -2,7 +2,7 @@
 // Pede permissão na primeira vez com uma frase explicando para que serve
 // e grava o token em equipes/{equipeId}/tokens/{uid}.
 
-import { app, db, doc, setDoc } from './firebase-config.js';
+import { app, db, doc, setDoc, arrayUnion } from './firebase-config.js';
 import { mostrarAviso } from './dom.js';
 
 export async function registrarTokenNotificacao(equipeId, usuario, papel) {
@@ -14,7 +14,10 @@ export async function registrarTokenNotificacao(equipeId, usuario, papel) {
   try {
     const permissao = await Notification.requestPermission();
     if (permissao !== 'granted') {
-      mostrarAviso('Permissão de notificação não concedida.', 'info');
+      mostrarAviso(
+        'Permissão de notificação não concedida. Para ativar alertas, clique no ícone de cadeado/ajustes ao lado do endereço do site no navegador e permita notificações.',
+        'info'
+      );
       return false;
     }
 
@@ -40,6 +43,7 @@ export async function registrarTokenNotificacao(equipeId, usuario, papel) {
           email: (usuario.email || '').toLowerCase(),
           papel,
           token,
+          tokens: arrayUnion(token), // um token por aparelho; todos recebem o aviso
           atualizadoEm: new Date().toISOString(),
         },
         { merge: true }

@@ -22,6 +22,7 @@ import {
   where,
   onSnapshot,
   getDocs,
+  arrayUnion,
 } from 'https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js';
 
 export const firebaseConfig = {
@@ -62,4 +63,5 @@ export {
   where,
   onSnapshot,
   getDocs,
+  arrayUnion,
 };

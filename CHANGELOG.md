@@ -2,6 +2,86 @@
 
 Todas as alterações relevantes deste projeto seguem o padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/) e o versionamento semântico.
 
+## [1.3.0] - 2026-10-26
+
+### Adicionado (Added)
+- **Responsável com acesso a todas as suas missões:** tela "Minhas missões" (ativas, ordenadas pelo prazo) e aba "Histórico" (concluídas e canceladas). Com uma só missão ativa, abre direto nela; a folha ganhou o botão "← Minhas missões". Fecha o item FN-03 do backlog.
+- **Prazo estimado em dias úteis** (definido pelo gestor, a contar da emissão) e **ajuste em dias** pelo responsável (botão "+ ajustar prazo", com motivo opcional e histórico). A folha mostra o prazo em dias, o ajuste e o prazo com ajuste, com a data. Campos: `prazoDias` na missão e `ajustesPrazo` em `responsavel/estado`.
+- **Critérios de conclusão visíveis no cabeçalho** da folha, depois do formato da entrega, com a nota de que a folha prevalece sobre o PDF.
+- **Notificações por evento:** alteração da missão sem pendência avisa o responsável; revisão (concluída ou ajustes) avisa o responsável; o aviso de sinal sai por ocorrência (sinal + causa), não mais uma vez por missão; tokens por aparelho.
+
+### Adicionado (Added) — complemento
+- **"Voltar a rascunho"** (folha e cartão do Quadro): devolve a rascunho uma missão emitida que ainda não teve nenhum trabalho (sem registros, etapas, pendências, entregas, revisões, alterações nem ajustes de prazo), mantendo o responsável. Regra em `podeVoltarARascunho` (`analise.js`).
+
+### Alterado (Changed)
+- **Quadro com 4 colunas:** a coluna "Impedidas / em ajuste" foi removida; essas missões ficam em "Em execução", com o selo da situação no cartão e no topo da coluna. O resumo "Em execução" passa a contá-las.
+- **Vocabulário unificado:** um termo por conceito. "Rascunho" substitui "Preparada", "Fila de espera", "na fila" e "Rascunho / Fila". "+ Planejar próxima missão" virou "+ Novo rascunho" e "Salvar na fila (rascunho)" virou "Salvar como rascunho". Glossário em `governanca/GLOSSARIO.md`.
+- **A data estimada nunca se ajusta sozinha.** Removido o avanço automático por impedimento total (`diasSuspensos`); era um erro que fazia a data fugir do gestor e mascarava o sinal "Data estimada passou". Missões antigas, só com data, mantêm a data original.
+- **Requisitos:** "Precisa acontecer" e "Não pode acontecer" passam a "Requisitos: deve" e "Requisitos: não deve", com itens iniciados por "Deve" e "Não deve". Regra de lugar: o que se verifica na entrega é critério; o que limita a conduta é requisito.
+- **A folha prevalece sobre o PDF.** O PDF da descrição da missão não tem versão (`MS-xxx – título – DESCRIÇÃO`) e é cópia de consulta.
+- Cache do service worker na versão `missoes-pwa-v4`.
+
+### Testes
+- `analise.test.js`: 11 testes (prazo em dias, ajuste, rascunho, dias negativos, data que não muda sozinha).
+
+## [1.2.1] - 2026-10-26
+
+### Adicionado (Added)
+- **Aba "🗂️ Quadro" no Painel do Gestor (padrão):** colunas Rascunhos, Em execução, Impedidas/em ajuste, Entregues e Concluídas, com resumo no topo (em execução, prazo vencido, sem reação, aguardando revisão, rascunhos, sem responsável).
+- Cartões com prazo vencido (dias úteis), reação da equipe (último registro, visualização, último acesso) e sinais.
+- Rascunhos podem ficar **sem responsável**; o gestor atribui pelo seletor no cartão e depois emite.
+
+### Alterado (Changed)
+- **"Etapas" → "Plano de etapas (escrito pelo responsável)"** na folha, no banner e no aviso de salvamento.
+- **Documentos da missão:** descrição da missão em PDF (somente leitura) e entrega em Google Docs/Sheets do responsável, ambos na pasta do responsável e nomeados `MS-xxx – título`. O link do PDF usa o campo `docsUrl`, agora rotulado "Descrição da missão (PDF)"; a skill `redigir-missao` e a especificação foram atualizadas.
+- Removida a regra "uma missão ativa por pessoa": várias missões em execução por responsável são normais (missão composta).
+- Ordenação de missões por código agora é numérica.
+
+### Corrigido (Fixed)
+- Folha do responsável gravava `ultimoAcessoEm` a cada renderização, gerando ciclo de escritas no Firestore e risco de sobrescrever etapas; agora grava uma vez por abertura/versão e só os campos de acesso.
+- Banner de boas-vindas duplicado na folha do responsável.
+- Missões sem responsável ativo sumiam da visão "Por Responsável"; agora aparecem em um bloco próprio.
+- Botão de emissão rápida voltava com o rótulo errado após falha.
+
+## [1.2.0] - 2026-10-26
+
+### Adicionado (Added)
+- **Painel do Gestor com Visão por Responsável (Gestão de Fila):**
+  - Nova aba e visualização padrão **"👥 Por Responsável"** agrupando tarefas por colaborador ativo.
+  - Filtro em chips rápidos por pessoa (`Todos` | `👤 Artur` | `👤 Rilen`...).
+  - Separação clara entre **🚀 Em Execução Agora** e **📋 Fila de Espera / Próximas Missões (Rascunhos invisíveis)**.
+  - Botão de ação rápida **"Emitir para [Nome] ↗"** na fila de espera, permitindo liberar a próxima missão com 1 clique assim que a anterior for concluída.
+  - Botão **"+ Planejar próxima missão"** no card do colaborador, abrindo o formulário já com o responsável pré-selecionado.
+- **Rastreio Detalhado de Visualização (Read Receipt):**
+  - Registro de timestamp `vistoEm` e `ultimoAcessoEm` gravados em `responsavel/estado`.
+  - Formatação amigável em `public/feriados.js` (`formatarDataHora`: *"Hoje às 14:30"*, *"Ontem às 17:00"*, *"24/10 às 11:20"*).
+  - Status em destaque tanto no Painel do Gestor quanto na Folha Espelhada: badge verde com horário ou badge vermelho `⚠️ Não visualizado pelo responsável`.
+- **Onboarding e Guiamento do Responsável:**
+  - Banner no topo da folha orientando o responsável no primeiro acesso: *"👋 Olá! Esta tarefa está sob sua responsabilidade. Seu primeiro passo: escreva no bloco Etapas como você planeja executar a entrega."*
+  - Dica de auxílio no bloco de Atividade Principal reforçando o preenchimento diário do diário de trabalho.
+
+## [1.1.1] - 2026-10-23
+
+### Modificado (Changed)
+- **Exemplo Didático Exclusivo (MS-BOLO / Lean & TPS):**
+  - Removido o exemplo legado da cesta de alimentos (MS-000); o exemplo didático do Bolo (MS-BOLO) é agora o único e oficial do aplicativo.
+  - O exemplo é restrito à **Visão do Responsável**, com banner explicativo ressaltando que o responsável define o "como" (as etapas) para entender o passo a passo da dinâmica desde o início e sanar dúvidas cedo, evitando surpresas na entrega.
+  - Corrigido bug de travamento de navegação ao clicar em "Voltar" a partir do exemplo didático (uiFolha.missaoOrigemId).
+- **Interface e Navegação:**
+  - Removido seletor de tema duplicado no topo da folha (mantido exclusivamente na barra superior global).
+  - Removida duplicidade textual de links no cabeçalho; adicionado tooltip didático na Data Estimada.
+- **Bloco de Pendências:**
+  - Separado o botão de ação "+ Nova pendência" do botão de alternância de visualização ("Expandir ▾" / "Recolher ▴").
+  - Adicionada confirmação antes de fechar uma pendência e ação "Reabrir pendência" para itens fechados.
+- **Bloco de Entrega:**
+  - Botão de recolher/fechar formulário de entrega renomeado para "Cancelar preenchimento" / "Cancelar edição" (eliminando a ambiguidade de fechar a entrega).
+  - Botão de correção de entrega posicionado diretamente junto à barra de status inferior ("Aguardando revisão do gestor").
+  - Adicionado texto didático contextualizando a origem do Checklist de critérios a partir do contrato da missão (Bloco 1).
+- **Notificações:**
+  - Instruções de desbloqueio no navegador adicionadas quando a permissão de notificações push não for concedida.
+- **Service Worker:**
+  - Cache incrementado para `missoes-pwa-v3`.
+
 ## [1.1.0] - 2026-10-18
 
 ### Modificado (Changed)

@@ -9,3 +9,6 @@ pubsub-debug.log
 *-sa.json
 .env
 .env.*
+governanca/
+versoes/
+.diff_*.txt

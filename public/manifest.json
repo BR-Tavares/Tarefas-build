@@ -1,11 +1,11 @@
 {
-  "name": "Missões — Folha Única",
-  "short_name": "Missões",
+  "name": "Tarefas — compromisso e autonomia",
+  "short_name": "Tarefas",
   "description": "Protocolo de missões v2.7 — Gestão sem atrito",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F4F5F7",
-  "theme_color": "#0B6BCB",
+  "background_color": "#F4F2EC",
+  "theme_color": "#173e35",
   "lang": "pt-BR",
   "icons": [
     {

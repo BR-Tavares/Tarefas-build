@@ -35,6 +35,7 @@ export function montarObjetosAnalise(missaoDoc, subcolecoes = {}, membrosMap = {
     linksEm: missaoDoc.linksEm || '',
     emitidaEm: missaoDoc.emitidaEm || null,
     dataEstimada: missaoDoc.dataEstimada || '',
+    prazoDias: Number.isFinite(missaoDoc.prazoDias) ? missaoDoc.prazoDias : null,
     versao: missaoDoc.versao ?? 1,
     descricao: missaoDoc.descricao || {
       necessidade: '',
@@ -68,7 +69,10 @@ export function montarObjetosAnalise(missaoDoc, subcolecoes = {}, membrosMap = {
   const est = estado || {};
   const r = {
     vistoVersao: est.vistoVersao ?? 0,
+    vistoEm: est.vistoEm || null,
+    ultimoAcessoEm: est.ultimoAcessoEm || null,
     primeiroPlanoEm: est.primeiroPlanoEm || null,
+    ajustesPrazo: Array.isArray(est.ajustesPrazo) ? est.ajustesPrazo : [],
     etapas: [...(est.etapas || [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0)),
     fraseResponsavel: est.fraseResponsavel || '',
     docsUrl: est.docsUrl,

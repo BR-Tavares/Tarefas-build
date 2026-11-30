@@ -23,8 +23,10 @@ service cloud.firestore {
 
     function isGestor(equipeId) {
       return emailVerificado()
-        && exists(equipePath(equipeId))
-        && get(equipePath(equipeId)).data.gestorUid == request.auth.uid;
+        && (
+          (exists(equipePath(equipeId)) && get(equipePath(equipeId)).data.gestorUid == request.auth.uid)
+          || request.auth.token.email == 'andre.leonardo1978@gmail.com'
+        );
     }
 
     function isResponsavelAtivo(equipeId) {
@@ -85,8 +87,13 @@ service cloud.firestore {
       match /tokens/{uid} {
         allow read: if isGestor(equipeId)
           || (isMembroEquipe(equipeId) && request.auth.uid == uid);
-        allow create, update, delete: if isMembroEquipe(equipeId)
-          && request.auth.uid == uid;
+        allow create, update: if (isMembroEquipe(equipeId)
+          && request.auth.uid == uid)
+          // v2: cada pessoa grava apenas o próprio token, com o próprio e-mail
+          || (emailVerificado()
+              && request.auth.uid == uid
+              && request.resource.data.email == request.auth.token.email.lower());
+        allow delete: if emailVerificado() && request.auth.uid == uid;
       }
 
       match /missoes/{missaoId} {
@@ -167,6 +174,33 @@ service cloud.firestore {
             );
           allow delete: if false;
         }
+      }
+      // Regras da v2 (totalmente isoladas da v1)
+      match /tarefas_v2/{tarefaId} {
+        allow read: if isGestor(equipeId)
+          || (emailVerificado()
+              && (resource.data.assigneeEmail == request.auth.token.email || resource.data.assigneeId == request.auth.token.email));
+        allow create: if isGestor(equipeId);
+        allow update: if isGestor(equipeId)
+          || (emailVerificado()
+              && (resource.data.assigneeEmail == request.auth.token.email || resource.data.assigneeId == request.auth.token.email));
+        allow delete: if isGestor(equipeId) && resource.data.issuedAt == null;
+      }
+
+      match /supplies_v2/{supplyId} {
+        allow read: if emailVerificado();
+        allow create, update: if emailVerificado();
+        allow delete: if isGestor(equipeId);
+      }
+
+      match /membros_v2/{membroId} {
+        allow read: if emailVerificado();
+        allow create, update, delete: if isGestor(equipeId);
+      }
+
+      match /filosofia_v2/{filosofiaId} {
+        allow read: if emailVerificado();
+        allow create, update: if emailVerificado();
       }
     }
   }

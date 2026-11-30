@@ -10,6 +10,7 @@ import {
   sinais,
   linhaPainel,
   linhaDoTempo,
+  podeVoltarARascunho,
 } from '../public/analise.js';
 import {
   montarObjetosAnalise,
@@ -121,7 +122,7 @@ describe('analise.js & adaptador.js — Critérios de Aceite (Seção 12)', () =
     assert.equal(mapa.impedimento_aberto.notifica, true);
   });
 
-  it('Critério 9: Impedimento total sem resposta por 5 dias úteis — situação "impedida", data estimada avança 5 dias úteis, sem sinal de dias sem registro', () => {
+  it('Critério 9: Impedimento total sem resposta por 5 dias úteis — situação "impedida", data estimada NÃO muda sozinha, sem sinal de dias sem registro', () => {
     const { g, r } = criarMS027Base();
     g.respostas = [];
     r.pendencias = [
@@ -137,8 +138,8 @@ describe('analise.js & adaptador.js — Critérios de Aceite (Seção 12)', () =
 
     assert.equal(situacao(g, r), 'impedida');
     const exibida = dataExibida(g, r, '2026-10-29', []);
-    assert.equal(exibida.diasSuspensos, 5);
-    assert.equal(exibida.data, '2026-11-04');
+    assert.equal(exibida.data, '2026-10-28');
+    assert.equal(exibida.ajusteDias, 0);
 
     const listaSinais = sinais(g, r, '2026-10-29', []);
     assert.equal(
@@ -227,5 +228,46 @@ describe('analise.js & adaptador.js — Critérios de Aceite (Seção 12)', () =
     const tl = linhaDoTempo(r);
     assert.equal(tl.length, 6);
     assert.equal(tl[4].texto, 'sem trabalho: outra_missao');
+  });
+
+  it('Prazo em dias úteis conta da emissão e só muda por ajuste registrado pelo responsável', () => {
+    const { g, r } = criarMS027Base();
+    g.prazoDias = 7; // emitida em 19/10 (segunda) + 7 dias úteis = 28/10
+    assert.equal(dataExibida(g, r, '2026-10-26', []).data, '2026-10-28');
+    assert.equal(dataExibida(g, r, '2026-12-01', []).data, '2026-10-28'); // o tempo não altera o prazo
+
+    r.ajustesPrazo = [{ dias: 3, em: '2026-10-23', motivo: 'estufa ocupada' }, { dias: -1, em: '2026-10-24' }];
+    const exibida = dataExibida(g, r, '2026-10-26', []);
+    assert.equal(exibida.prazoDias, 7);
+    assert.equal(exibida.ajusteDias, 2);
+    assert.equal(exibida.prazoComAjusteDias, 9);
+    assert.equal(exibida.data, '2026-10-30');
+  });
+
+  it('Rascunho sem emissão não tem data derivada do prazo; somaDiasUteis aceita dias negativos', () => {
+    const { g, r } = criarMS027Base();
+    g.emitidaEm = null;
+    g.dataEstimada = '';
+    g.prazoDias = 5;
+    assert.equal(dataExibida(g, r, '2026-10-26', []).data, '');
+    assert.equal(somaDiasUteis('2026-10-28', -2, []), '2026-10-26');
+    assert.equal(somaDiasUteis('2026-10-26', 5, []), '2026-11-02');
+  });
+
+  it('Voltar a rascunho só é permitido enquanto não houve nenhum trabalho', () => {
+    const { g, r } = criarMS027Base();
+    assert.equal(podeVoltarARascunho(g, r), false); // tem registros, etapas e pendência
+
+    const vazio = criarMS027Base();
+    vazio.g.respostas = [];
+    vazio.g.alteracoes = [];
+    vazio.r.registros = [];
+    vazio.r.etapas = [];
+    vazio.r.pendencias = [];
+    vazio.r.entregas = [];
+    assert.equal(podeVoltarARascunho(vazio.g, vazio.r), true);
+
+    vazio.r.registros = [{ dia: '2026-10-20', atividade: 'preparar amostras' }];
+    assert.equal(podeVoltarARascunho(vazio.g, vazio.r), false);
   });
 });

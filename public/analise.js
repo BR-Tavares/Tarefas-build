@@ -23,10 +23,12 @@ export function diasUteis(de, ate, feriados = []) {
 }
 
 export function somaDiasUteis(data, n, feriados = []) {
+  const passo = n < 0 ? -DIA : DIA;
   let d = paraData(data);
-  while (n > 0) {
-    d = new Date(d.getTime() + DIA);
-    if (ehUtil(d, feriados)) n--;
+  let falta = Math.abs(n);
+  while (falta > 0) {
+    d = new Date(d.getTime() + passo);
+    if (ehUtil(d, feriados)) falta--;
   }
   return paraTexto(d);
 }
@@ -47,13 +49,44 @@ export function situacao(g, r) {
   return 'em_execucao';
 }
 
-// Data estimada exibida: avança pelos dias úteis de impedimento total.
+// Prazo da missão. O gestor define o prazo em dias úteis, contados da emissão
+// (g.prazoDias); missões antigas têm só a data (g.dataEstimada). O responsável pode
+// registrar ajustes em dias (r.ajustesPrazo). Nada aqui se altera sozinho: nem
+// impedimentos nem atrasos mudam a data; só o gestor (prazo) e o responsável (ajuste).
+export function ajusteTotalDias(r) {
+  return (r.ajustesPrazo ?? []).reduce((soma, a) => soma + (Number(a.dias) || 0), 0);
+}
+
 export function dataExibida(g, r, hoje, feriados = []) {
-  const suspensos = impedimentosTotais(r).reduce((soma, p) => {
-    const fim = respostaDe(g, p)?.em ?? hoje;
-    return soma + diasUteis(p.abertaEm, fim, feriados);
-  }, 0);
-  return { data: somaDiasUteis(g.dataEstimada, suspensos, feriados), diasSuspensos: suspensos };
+  const prazoDias = Number.isFinite(g.prazoDias) ? g.prazoDias : null;
+  const base = prazoDias !== null && g.emitidaEm
+    ? somaDiasUteis(g.emitidaEm, prazoDias, feriados)
+    : g.dataEstimada || '';
+  const ajusteDias = ajusteTotalDias(r);
+  const data = base && ajusteDias ? somaDiasUteis(base, ajusteDias, feriados) : base;
+  return {
+    data,
+    dataBase: base,
+    prazoDias,
+    ajusteDias,
+    prazoComAjusteDias: prazoDias !== null ? prazoDias + ajusteDias : null,
+  };
+}
+
+// Uma missão emitida pode voltar a rascunho só enquanto não houve nenhum trabalho:
+// sem registros, plano de etapas, pendências, entregas, revisões nem alterações.
+// Assim, voltar a rascunho nunca apaga contexto de quem trabalhou.
+export function podeVoltarARascunho(g, r) {
+  return (
+    situacao(g, r) === 'em_execucao' &&
+    r.registros.length === 0 &&
+    r.etapas.length === 0 &&
+    r.pendencias.length === 0 &&
+    r.entregas.length === 0 &&
+    g.revisoes.length === 0 &&
+    (g.alteracoes ?? []).length === 0 &&
+    (r.ajustesPrazo ?? []).length === 0
+  );
 }
 
 // Auto-complete: atividades já usadas na missão, mais recentes primeiro,
@@ -102,30 +135,30 @@ export function sinais(g, r, hoje, feriados = []) {
     const ontem = paraTexto(new Date(paraData(hoje).getTime() - DIA));
     const semRegistro = diasUteis(ultimo, ontem, feriados);
     if (!impedidaTotal && semRegistro >= 2) {
-      saida.push({ sinal: 'dias_sem_registro', detalhe: `${semRegistro} dias úteis`, notifica: false });
+      saida.push({ sinal: 'dias_sem_registro', detalhe: `${semRegistro} dias úteis`, notifica: false, causa: ultimo });
     }
 
     const { data } = dataExibida(g, r, hoje, feriados);
     const novaDataAberta = r.pendencias.some((p) => p.tipo === 'nova_data' && !p.fechadaEm);
-    if (hoje > data && !novaDataAberta) {
-      saida.push({ sinal: 'data_estimada_passou', detalhe: `era ${data.slice(8, 10)}/${data.slice(5, 7)}`, notifica: false });
+    if (data && hoje > data && !novaDataAberta) {
+      saida.push({ sinal: 'data_estimada_passou', detalhe: `era ${data.slice(8, 10)}/${data.slice(5, 7)}`, notifica: false, causa: data });
     }
 
     for (const p of r.pendencias.filter((x) => !x.fechadaEm)) {
       const dias = diasUteis(p.abertaEm, hoje, feriados);
       const respondida = respostaDe(g, p);
       if (!respondida && dias >= (p.tipo === 'impedimento' ? 1 : 2)) {
-        saida.push({ sinal: 'pendencia_sem_resposta', detalhe: `${p.tipo} sem resposta há ${dias} dias úteis`, notifica: true });
+        saida.push({ sinal: 'pendencia_sem_resposta', detalhe: `${p.tipo} sem resposta há ${dias} dias úteis`, notifica: true, causa: p.id });
       }
       if (respondida && p.tipo === 'impedimento' && dias >= 3) {
-        saida.push({ sinal: 'impedimento_aberto', detalhe: `respondido, mas aberto há ${dias} dias úteis`, notifica: true });
+        saida.push({ sinal: 'impedimento_aberto', detalhe: `respondido, mas aberto há ${dias} dias úteis`, notifica: true, causa: p.id });
       }
     }
   }
 
   if (sit === 'entregue') {
     const dias = diasUteis(r.entregas.at(-1).em, hoje, feriados);
-    if (dias > 2) saida.push({ sinal: 'espera_revisao', detalhe: `entregue há ${dias} dias úteis`, notifica: true });
+    if (dias > 2) saida.push({ sinal: 'espera_revisao', detalhe: `entregue há ${dias} dias úteis`, notifica: true, causa: r.entregas.at(-1).id });
   }
   return saida;
 }
@@ -134,16 +167,21 @@ export function sinais(g, r, hoje, feriados = []) {
 export function linhaPainel(g, r, hoje, feriados = []) {
   const atual = sequencias(r).at(-1);
   const contar = (motivo) => r.registros.filter((x) => x.motivo === motivo).length;
-  const { data, diasSuspensos } = dataExibida(g, r, hoje, feriados);
+  const prazo = dataExibida(g, r, hoje, feriados);
   return {
     id: g.id,
     titulo: g.titulo,
-    responsavel: g.responsavel.nome,
+    responsavel: g.responsavel?.nome ?? 'Sem responsável',
+    responsavelEmail: g.responsavel?.email ?? g.responsavelEmail ?? null,
     situacao: situacao(g, r),
     versao: g.versao,
     versaoNaoVista: g.versao > (r.vistoVersao ?? 0),
-    dataEstimada: data,
-    diasSuspensos,
+    vistoEm: r.vistoEm ?? null,
+    ultimoAcessoEm: r.ultimoAcessoEm ?? null,
+    dataEstimada: prazo.data,
+    prazoDias: prazo.prazoDias,
+    ajusteDias: prazo.ajusteDias,
+    prazoComAjusteDias: prazo.prazoComAjusteDias,
     etapas: `${r.etapas.filter((e) => e.concluidaEm).length}/${r.etapas.length}`,
     ultimoRegistro: r.registros.map((x) => x.dia).sort().at(-1) ?? null,
     atividadeAtual: atual?.atividade ?? null,

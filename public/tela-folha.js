@@ -7,10 +7,12 @@ import {
   hojeSP,
   formatarDataCurta,
   formatarDiaRegistro,
+  formatarDataHora,
 } from './feriados.js';
 import {
   situacao,
   dataExibida,
+  podeVoltarARascunho,
   sugerirAtividades,
   linhaPainel,
   linhaDoTempo,
@@ -43,12 +45,14 @@ const uiFolha = {
   verMaisDescricao: false,
   editandoLinks: false,
   editandoEtapas: false,
+  ajustandoPrazo: false,
   menuPendenciasAberto: false,
   abrindoPendencia: false,
   respondendoPendenciaId: null,
   preenchendoEntrega: false,
   planosHistoricoAberto: false,
   vendoExemploDidatico: false,
+  missaoOrigemId: null,
   diaSelecionado: null,
   mostrarAutocomplete: false,
   textoAtividade: '',
@@ -56,7 +60,7 @@ const uiFolha = {
 
 export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
   const {
-    papel,
+    papel: papelUsuario,
     equipeId,
     equipe,
     membros,
@@ -66,6 +70,7 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
   const { missaoId, aoVoltar, aoAbrirEdicaoMissao, somenteLeitura = false } = opcoes;
 
   const ehExemplo = uiFolha.vendoExemploDidatico || missaoId === 'MS-000' || missaoId === 'MS-BOLO';
+  const papel = ehExemplo ? 'responsavel' : papelUsuario;
   const missaoDoc = ehExemplo ? exemploDidatico.missaoDoc : missoesMap[missaoId];
   if (!missaoDoc) {
     root.innerHTML = `
@@ -86,7 +91,8 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
   const { g, r } = montarObjetosAnalise(missaoDoc, subs, membros);
   const sit = situacao(g, r);
   const rotSit = ROTULO_SITUACAO[sit] || { texto: sit, classe: 'badge-neutro' };
-  const { data: dataEstExibida, diasSuspensos } = dataExibida(g, r, hoje, feriados);
+  const prazoFolha = dataExibida(g, r, hoje, feriados);
+  const dataEstExibida = prazoFolha.data;
   const links = obterLinksVigentes(g, r);
   const ultimaAlteracao = g.alteracoes.at(-1);
   const mudou = new Set(g.camposMudaramUltimaVersao || []);
@@ -100,6 +106,7 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
     uiFolha.verMaisDescricao = false;
     uiFolha.editandoLinks = false;
     uiFolha.editandoEtapas = false;
+    uiFolha.ajustandoPrazo = false;
     uiFolha.menuPendenciasAberto = false;
     uiFolha.abrindoPendencia = false;
     uiFolha.respondendoPendenciaId = null;
@@ -120,17 +127,27 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
   const abertaParaEscritaResp =
     !somenteLeitura && !ehExemplo && papel === 'responsavel' && sit !== 'concluida' && sit !== 'cancelada';
 
-  // Critério 5: se o responsável abriu a folha e vistoVersao < g.versao, atualiza vistoVersao
+  // Registra o acesso do responsável uma única vez por abertura da folha (e por versão).
+  // Gravar a cada renderização dispararia o onSnapshot do estado e geraria um ciclo de escritas.
   const versaoEraNaoVista = papel === 'responsavel' && g.versao > (r.vistoVersao || 0);
-  if (versaoEraNaoVista && sit !== 'cancelada') {
+  const chaveAcesso = `${missaoId}:${g.versao}`;
+  if (
+    papel === 'responsavel' &&
+    !ehExemplo &&
+    sit !== 'cancelada' &&
+    sit !== 'concluida' &&
+    uiFolha.chaveAcessoRegistrado !== chaveAcesso
+  ) {
+    uiFolha.chaveAcessoRegistrado = chaveAcesso;
+    const agoraIso = new Date().toISOString();
+    const payloadEstado = { ultimoAcessoEm: agoraIso };
+    if (versaoEraNaoVista || !r.vistoEm) {
+      payloadEstado.vistoVersao = g.versao;
+      payloadEstado.vistoEm = agoraIso;
+    }
     setDoc(
       doc(db, 'equipes', equipeId, 'missoes', missaoId, 'responsavel', 'estado'),
-      {
-        vistoVersao: g.versao,
-        primeiroPlanoEm: r.primeiroPlanoEm || null,
-        etapas: r.etapas || [],
-        fraseResponsavel: r.fraseResponsavel || '',
-      },
+      payloadEstado,
       { merge: true }
     ).catch(() => {});
   }
@@ -162,6 +179,11 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
             ${
               sit !== 'rascunho' && sit !== 'concluida' && sit !== 'cancelada'
                 ? `
+                  ${
+                    podeVoltarARascunho(g, r)
+                      ? `<button type="button" id="btn-voltar-rascunho" class="btn btn-sm btn-outline-azul" title="Ainda sem trabalho registrado: devolve a rascunho, mantendo o responsável">Voltar a rascunho</button>`
+                      : ''
+                  }
                   <button type="button" id="btn-alterar-cabecalho" class="btn btn-sm btn-outline-azul">Alterar cabeçalho (v${g.versao + 1})</button>
                   <button type="button" id="btn-cancelar-missao" class="btn btn-sm btn-perigo">Cancelar missão</button>
                 `
@@ -184,8 +206,17 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
             <strong>${lp.diasOutraMissao}d outra · ${lp.diasForaDeMissao}d fora</strong>
           </div>
           <div>
-            <span style="color:var(--muted);">Versão v${lp.versao}:</span>
-            <strong>${lp.versaoNaoVista ? '<span style="color:var(--amber);">Não vista pelo responsável</span>' : 'Vista'}</strong>
+            <span style="color:var(--muted);">Visualização v${lp.versao}:</span>
+            <strong>${
+              lp.versaoNaoVista
+                ? '<span style="color:var(--red);font-weight:700;">⚠️ Não visualizada pelo responsável</span>'
+                : `<span style="color:var(--green);font-weight:700;">✓ Vista ${r.vistoEm ? `(${formatarDataHora(r.vistoEm)})` : ''}</span>`
+            }</strong>
+            ${
+              r.ultimoAcessoEm && r.ultimoAcessoEm !== r.vistoEm
+                ? `<div style="font-size:11px;color:var(--muted);margin-top:2px;">Último acesso: ${formatarDataHora(r.ultimoAcessoEm)}</div>`
+                : ''
+            }
           </div>
         </div>
 
@@ -248,9 +279,7 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
 
   root.innerHTML = `
     <div class="container-folha">
-      <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
-        ${renderizarSeletorTemaHTML()}
-      </div>
+
 
       ${htmlTopoGestor}
 
@@ -280,29 +309,44 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
       ${
         ehExemplo
           ? `
-        <div class="aviso-topo" style="background:#FEF3C7;border-color:#F59E0B;color:#92400E;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
-            <div><strong>Exemplo ${esc(g.codigo)}</strong> (somente leitura)</div>
-            <div style="display:inline-flex;background:rgba(0,0,0,0.06);padding:2px;border-radius:6px;gap:2px;">
-              <button type="button" id="btn-exemplo-bolo" class="btn btn-sm ${g.codigo === 'MS-BOLO' ? 'btn-primario' : ''}" style="height:26px;font-size:11px;padding:0 7px;">
-                Bolo (Lean/TPS)
-              </button>
-              <button type="button" id="btn-exemplo-cesta" class="btn btn-sm ${g.codigo === 'MS-000' ? 'btn-primario' : ''}" style="height:26px;font-size:11px;padding:0 7px;">
-                Cesta Alimentos
-              </button>
+        <div class="aviso-topo" style="background:#FEF3C7;border-color:#F59E0B;color:#92400E;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:12px 14px;">
+          <div>
+            <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:8px;">
+              <span>📋 Exemplo Didático: Folha do Responsável (${esc(g.codigo)})</span>
+              <span class="badge badge-neutro" style="font-size:10.5px;">Somente Leitura</span>
             </div>
-            <div style="display:inline-flex;background:rgba(0,0,0,0.06);padding:2px;border-radius:6px;">
-              <button type="button" id="btn-toggle-visao-resp" class="btn btn-sm ${papel === 'responsavel' ? 'btn-primario' : ''}" style="height:26px;font-size:11.5px;padding:0 8px;">
-                Vista do Responsável
-              </button>
-              <button type="button" id="btn-toggle-visao-gest" class="btn btn-sm ${papel === 'gestor' ? 'btn-primario' : ''}" style="height:26px;font-size:11.5px;padding:0 8px;">
-                Vista do Gestor
-              </button>
-            </div>
+            <p style="margin:6px 0 0;font-size:12px;color:#78350F;max-width:700px;line-height:1.45;">
+              O gestor define o <strong>quê</strong> no cabeçalho; o responsável define o <strong>como</strong> (as etapas). O objetivo principal é que o responsável entenda o passo a passo da dinâmica desde o início, antecipando dúvidas cedo para evitar retrabalho e surpresas na entrega.
+            </p>
           </div>
-          <button type="button" id="btn-fechar-exemplo" class="btn btn-sm btn-outline-azul">← Voltar</button>
+          <button type="button" id="btn-fechar-exemplo" class="btn btn-sm btn-outline-azul" style="font-weight:600;height:32px;padding:0 12px;">← Voltar</button>
         </div>
       `
+          : ''
+      }
+
+      ${
+        abertaParaEscritaResp && r.etapas.length === 0
+          ? `
+        <div class="card card-destaque-azul" style="border-left:4px solid var(--blue);margin-bottom:12px;padding:12px 14px;">
+          <div style="font-weight:700;font-size:13.5px;color:var(--blue);margin-bottom:4px;">
+            👋 Olá! Esta tarefa está sob sua responsabilidade
+          </div>
+          <p style="font-size:12.5px;line-height:1.45;margin:0 0 6px 0;color:var(--text);">
+            O gestor definiu os objetivos no cabeçalho abaixo.<br/>
+            <strong>Seu primeiro passo:</strong> escreva, no <strong>Plano de etapas</strong>, como você vai chegar à entrega. Quem define o como é você.
+          </p>
+          <div style="font-size:11.5px;color:var(--muted);">
+            💡 No final de cada expediente, você também anotará sua <strong>atividade principal do dia</strong> no rodapé.
+          </div>
+        </div>
+      `
+          : ''
+      }
+
+      ${
+        papel === 'responsavel' && !ehExemplo && aoVoltar
+          ? `<div style="margin-bottom:8px;"><button type="button" id="btn-voltar-lista" class="btn btn-sm">← Minhas missões</button></div>`
           : ''
       }
 
@@ -311,15 +355,21 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
         <div class="meta-codigo">
           <span>
             ${esc(g.codigo)} · versão ${g.emitidaEm ? (g.versao || 1) : 0}
-            <button type="button" id="btn-abrir-exemplo" class="link-acao" style="margin-left:8px;font-size:11px;font-weight:normal;">
-              ver um exemplo de folha
-            </button>
+            ${
+              !ehExemplo
+                ? `
+              <button type="button" id="btn-abrir-exemplo" class="link-acao" style="margin-left:8px;font-size:11px;font-weight:normal;">
+                ver exemplo didático (Bolo) ↗
+              </button>
+            `
+                : ''
+            }
           </span>
           ${
-            !somenteLeitura && !ehExemplo
+            !somenteLeitura && !ehExemplo && (links.docsUrl || links.pastaUrl)
               ? `
             <button type="button" id="btn-toggle-links" class="link-acao" style="font-size:11px;">
-              ${uiFolha.editandoLinks ? 'fechar links' : 'editar links'}
+              ${uiFolha.editandoLinks ? 'fechar edição de links' : 'editar links'}
             </button>
           `
               : ''
@@ -334,9 +384,9 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             ${
               links.docsUrl
-                ? `<a class="pill-link" href="${esc(links.docsUrl)}" target="_blank" rel="noopener noreferrer">Docs ↗</a>`
+                ? `<a class="pill-link" href="${esc(links.docsUrl)}" target="_blank" rel="noopener noreferrer">📄 Descrição da missão (PDF) ↗</a>`
                 : !somenteLeitura && !ehExemplo
-                ? `<button type="button" class="pill-link" id="btn-atalho-docs" style="opacity:0.7;cursor:pointer;">+ Docs ↗</button>`
+                ? `<button type="button" class="pill-link" id="btn-atalho-docs" style="opacity:0.7;cursor:pointer;">+ Descrição da missão (PDF) ↗</button>`
                 : ''
             }
             ${
@@ -347,23 +397,86 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
                 : ''
             }
           </div>
-          <div>
-            <span class="badge badge-neutro">
-              Data estimada ${esc(formatarDataCurta(dataEstExibida))}${
-                diasSuspensos > 0 ? ` (+${diasSuspensos} por impedimento)` : ''
-              }
-            </span>
-            ${badgeMudou('dataEstimada')}
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            ${
+              prazoFolha.prazoDias !== null
+                ? `<span class="badge badge-neutro" title="Definido pelo gestor, em dias úteis a contar da emissão. É uma estimativa, não uma cobrança.">Prazo estimado: <strong>${prazoFolha.prazoDias} dias úteis</strong></span>`
+                : `<span class="badge badge-neutro" title="Data definida pelo gestor. É uma estimativa, não uma cobrança.">Data estimada: <strong>${esc(formatarDataCurta(g.dataEstimada))}</strong></span>`
+            }
+            ${badgeMudou('prazoDias')}
+            ${
+              prazoFolha.ajusteDias !== 0
+                ? `<span class="badge badge-amarelo" title="Ajuste registrado pelo responsável">Ajuste: <strong>${prazoFolha.ajusteDias > 0 ? '+' : ''}${prazoFolha.ajusteDias} dias</strong></span>`
+                : ''
+            }
+            ${
+              dataEstExibida && (prazoFolha.prazoDias !== null || prazoFolha.ajusteDias !== 0)
+                ? `<span class="badge badge-azul">${
+                    prazoFolha.prazoComAjusteDias !== null && prazoFolha.ajusteDias !== 0
+                      ? `Com ajuste: <strong>${prazoFolha.prazoComAjusteDias} dias úteis</strong> · `
+                      : ''
+                  }até <strong>${esc(formatarDataCurta(dataEstExibida))}</strong></span>`
+                : g.emitidaEm
+                ? ''
+                : '<span class="secao-sub" style="font-size:11px;">a data é definida na emissão</span>'
+            }
+            ${
+              abertaParaEscritaResp
+                ? `<button type="button" id="btn-ajustar-prazo" class="link-acao" style="font-size:12px;" title="Registrar ajuste do prazo, em dias">${uiFolha.ajustandoPrazo ? 'fechar' : '+ ajustar prazo'}</button>`
+                : ''
+            }
           </div>
         </div>
+
+        ${
+          uiFolha.ajustandoPrazo && abertaParaEscritaResp
+            ? `
+          <form id="form-ajuste-prazo" style="background:var(--bg);padding:10px;border-radius:8px;margin-top:10px;">
+            <div style="display:grid;grid-template-columns:140px 1fr;gap:10px;">
+              <div class="campo-form">
+                <label for="inp-ajuste-dias">Dias a somar</label>
+                <input id="inp-ajuste-dias" class="input" type="number" step="1" min="-30" max="90" placeholder="+3" required />
+              </div>
+              <div class="campo-form">
+                <label for="inp-ajuste-motivo">Motivo (opcional)</label>
+                <input id="inp-ajuste-motivo" class="input" type="text" maxlength="200" placeholder="Ex.: estufa ocupada até quinta" />
+              </div>
+            </div>
+            <div class="secao-sub" style="font-size:11px;margin:4px 0 8px;">Use número negativo para reduzir. Cada ajuste fica registrado e visível ao gestor.</div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;">
+              <button type="button" id="btn-cancelar-ajuste-prazo" class="btn btn-sm">Cancelar</button>
+              <button type="submit" class="btn btn-sm btn-primario">Registrar ajuste</button>
+            </div>
+          </form>
+        `
+            : ''
+        }
+
+        ${
+          prazoFolha.ajusteDias !== 0 || (r.ajustesPrazo || []).length > 0
+            ? `
+          <details style="margin-top:8px;font-size:12px;">
+            <summary class="link-acao">Ajustes do prazo (${(r.ajustesPrazo || []).length})</summary>
+            <div style="margin-top:4px;">
+              ${(r.ajustesPrazo || [])
+                .map(
+                  (a) =>
+                    `<div class="timeline-item"><span class="timeline-dia">${esc(formatarDataCurta((a.em || '').slice(0, 10)))}</span><span>${a.dias > 0 ? '+' : ''}${esc(a.dias)} dias${a.motivo ? ` · ${esc(a.motivo)}` : ''}</span></div>`
+                )
+                .join('')}
+            </div>
+          </details>
+        `
+            : ''
+        }
 
         ${
           uiFolha.editandoLinks && !somenteLeitura && !ehExemplo
             ? `
           <form id="form-editar-links" style="background:var(--bg);padding:10px;border-radius:8px;margin-top:10px;margin-bottom:10px;">
             <div class="campo-form" style="margin-bottom:8px;">
-              <label for="inp-link-docs">Link do Google Docs</label>
-              <input id="inp-link-docs" class="input" type="url" value="${esc(links.docsUrl)}" placeholder="https://docs.google.com/..." />
+              <label for="inp-link-docs">Link do PDF da descrição da missão</label>
+              <input id="inp-link-docs" class="input" type="url" value="${esc(links.docsUrl)}" placeholder="https://drive.google.com/..." />
             </div>
             <div class="campo-form" style="margin-bottom:8px;">
               <label for="inp-link-pasta">Link da Pasta no Google Drive</label>
@@ -386,16 +499,16 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
         <p class="texto-campo">${esc(g.descricao.tarefa)}</p>
 
         <div style="margin-top:12px;">
-          <div class="secao-titulo" style="font-size:13px;margin-bottom:2px;">Requisitos da tarefa</div>
+          <div class="secao-titulo" style="font-size:13px;margin-bottom:2px;">Requisitos da tarefa <span class="secao-sub" style="font-weight:normal;">(como o trabalho deve ser conduzido)</span></div>
 
-          <div class="rotulo-campo rotulo-verde">PRECISA ACONTECER ${badgeMudou('precisa')}</div>
+          <div class="rotulo-campo rotulo-verde">REQUISITOS: DEVE ${badgeMudou('precisa')}</div>
           <p class="texto-campo">${
             (g.requisitos.precisa || []).length > 0
               ? g.requisitos.precisa.map((x) => esc(x)).join('\n')
               : '—'
           }</p>
 
-          <div class="rotulo-campo rotulo-vermelho">NÃO PODE ACONTECER ${badgeMudou('naoPode')}</div>
+          <div class="rotulo-campo rotulo-vermelho">REQUISITOS: NÃO DEVE ${badgeMudou('naoPode')}</div>
           <p class="texto-campo">${
             (g.requisitos.naoPode || []).length > 0
               ? g.requisitos.naoPode.map((x) => esc(x)).join('\n')
@@ -404,14 +517,22 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
         </div>
 
         <div class="rotulo-campo" style="margin-top:10px;">FORMATO DA ENTREGA ${badgeMudou('entrega')}</div>
-        <p class="texto-campo" style="margin-bottom:0;">${esc(g.descricao.entrega)}</p>
+        <p class="texto-campo">${esc(g.descricao.entrega)}</p>
+
+        <div class="rotulo-campo" style="margin-top:10px;">CRITÉRIOS DE CONCLUSÃO ${badgeMudou('criterios')}</div>
+        <ol class="texto-campo" style="margin:0 0 0 18px;padding:0;">
+          ${(g.descricao.criterios || []).map((c) => `<li>${esc(c.condicao)}</li>`).join('') || '<li>—</li>'}
+        </ol>
+        <p class="secao-sub" style="margin:8px 0 0;font-size:11.5px;">
+          A folha é a versão que vale. O PDF da descrição é uma cópia de consulta: se houver diferença, vale o que está aqui.
+        </p>
       </section>
 
       <!-- BLOCO 2: ETAPAS -->
       <section class="card ${pedirPrimeiroPlano ? 'card-destaque-azul' : ''}">
         <div class="secao-header">
           <div style="display:flex;align-items:baseline;gap:8px;">
-            <h2 class="secao-titulo">Etapas</h2>
+            <h2 class="secao-titulo">Plano de etapas <span class="secao-sub">(escrito pelo responsável)</span></h2>
             <span class="secao-sub">
               escritas no início${r.primeiroPlanoEm ? ` · ${esc(formatarDataCurta(r.primeiroPlanoEm))}` : ''}
             </span>
@@ -439,12 +560,12 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
                   ? `<button type="button" id="btn-cancelar-etapas" class="btn btn-sm">Cancelar</button>`
                   : ''
               }
-              <button type="submit" class="btn btn-sm btn-primario">Salvar etapas</button>
+              <button type="submit" class="btn btn-sm btn-primario">Salvar plano</button>
             </div>
           </form>
         `
             : r.etapas.length === 0
-            ? `<p class="secao-sub">O responsável ainda não registrou as etapas iniciais.</p>`
+            ? `<p class="secao-sub">O responsável ainda não escreveu o plano de etapas.</p>`
             : `
           <div>
             ${r.etapas
@@ -547,13 +668,13 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
                 `;
               })()}
             </div>
-            <div style="display:flex;align-items:center;gap:6px;">
+            <div style="display:flex;align-items:center;gap:8px;">
               ${
                 abertaParaEscritaResp
-                  ? `<button type="button" id="btn-atalho-abrir-pend" class="link-acao" style="font-size:12px;">+ abrir</button>`
+                  ? `<button type="button" id="btn-atalho-abrir-pend" class="btn btn-sm btn-outline-azul" style="height:26px;font-size:11px;padding:0 8px;">+ Nova pendência</button>`
                   : ''
               }
-              <span class="link-acao" style="font-size:11px;">abrir ▾</span>
+              <button type="button" class="link-acao" style="font-size:11.5px;font-weight:600;">Expandir ▾</button>
             </div>
           </div>
         `
@@ -561,11 +682,11 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
           <div class="secao-header">
             <div style="display:flex;align-items:center;gap:8px;">
               <h2 class="secao-titulo">Pendências</h2>
-              <button type="button" id="btn-recolher-menu-pend" class="link-acao" style="font-size:12px;">recolher ▴</button>
+              <button type="button" id="btn-recolher-menu-pend" class="link-acao" style="font-size:12px;">Recolher ▴</button>
             </div>
             ${
               abertaParaEscritaResp
-                ? `<button type="button" id="btn-abrir-pendencia" class="link-acao">${uiFolha.abrindoPendencia ? 'fechar' : '+ abrir'}</button>`
+                ? `<button type="button" id="btn-abrir-pendencia" class="btn btn-sm btn-outline-azul" style="height:26px;font-size:11px;padding:0 8px;">${uiFolha.abrindoPendencia ? 'Cancelar' : '+ Nova pendência'}</button>`
                 : ''
             }
           </div>
@@ -676,6 +797,14 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
                         </button>
                       </div>
                     `
+                        : p.fechadaEm && abertaParaEscritaResp
+                        ? `
+                      <div class="pendencia-rodape" style="justify-content:flex-end;">
+                        <button type="button" class="btn btn-sm" style="border:1px solid var(--border);font-size:11px;" data-reabrir-pendencia="${esc(p.id)}">
+                          Reabrir pendência
+                        </button>
+                      </div>
+                    `
                         : ''
                     }
 
@@ -733,16 +862,16 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
           ${(() => {
             if (!abertaParaEscritaResp || ehExemplo) return '';
             if (!ultimaEntrega) {
-              return `<button type="button" id="btn-preencher-entrega" class="btn btn-sm btn-primario">${uiFolha.preenchendoEntrega ? 'Fechar' : 'Preencher entrega'}</button>`;
+              return `<button type="button" id="btn-preencher-entrega" class="btn btn-sm btn-primario">${uiFolha.preenchendoEntrega ? 'Cancelar preenchimento' : 'Preencher entrega'}</button>`;
             }
             if (!ultimaRevisao) {
-              return `<button type="button" id="btn-preencher-entrega" class="btn btn-sm btn-outline-azul">${uiFolha.preenchendoEntrega ? 'Fechar' : 'Corrigir entrega'}</button>`;
+              return `<button type="button" id="btn-preencher-entrega" class="btn btn-sm btn-outline-azul">${uiFolha.preenchendoEntrega ? 'Cancelar edição' : 'Corrigir entrega'}</button>`;
             }
             const temCriterioNaoAceito =
               ultimaRevisao.resultado === 'em_ajuste' ||
               (ultimaRevisao.criterios || []).some((c) => c.aceito === false);
             if (temCriterioNaoAceito) {
-              return `<button type="button" id="btn-preencher-entrega" class="btn btn-sm btn-primario">${uiFolha.preenchendoEntrega ? 'Fechar' : 'Atualizar entrega'}</button>`;
+              return `<button type="button" id="btn-preencher-entrega" class="btn btn-sm btn-primario">${uiFolha.preenchendoEntrega ? 'Cancelar edição' : 'Atualizar entrega'}</button>`;
             }
             return '';
           })()}
@@ -772,7 +901,10 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
             }
 
             <!-- Checklist dos critérios de conclusão -->
-            <div class="rotulo-campo" style="margin-top:8px;">Checklist dos critérios de conclusão</div>
+            <div class="rotulo-campo" style="margin-top:10px;margin-bottom:2px;">Checklist dos critérios de conclusão</div>
+            <p class="secao-sub" style="font-size:11.5px;margin-bottom:8px;line-height:1.4;">
+              Critérios estipulados no contrato da missão (Bloco 1). Cada item comprova o cumprimento integral do objetivo antes da validação do gestor.
+            </p>
             ${
               ultimaEntrega.criterios && ultimaEntrega.criterios.length > 0
                 ? `
@@ -850,7 +982,19 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
                 </div>
               </div>
             `
-                : `<div class="secao-sub" style="margin-top:8px;">Aguardando revisão do gestor.</div>`
+                : `
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px;padding:8px 12px;background:var(--surface-inner);border:1px solid var(--border);border-radius:6px;">
+                <div>
+                  <span style="font-size:12px;color:var(--text);font-weight:600;">⏳ Aguardando revisão do gestor</span>
+                  <div class="secao-sub" style="font-size:11px;margin:2px 0 0;">Sua entrega está registrada. Você pode ajustar os dados ou links antes da avaliação.</div>
+                </div>
+                ${
+                  abertaParaEscritaResp && !uiFolha.preenchendoEntrega
+                    ? `<button type="button" id="btn-corrigir-entrega-inline" class="btn btn-sm btn-outline-azul" style="font-size:11.5px;">Corrigir entrega ↗</button>`
+                    : ''
+                }
+              </div>
+            `
             }
           </div>
         `
@@ -868,7 +1012,7 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
                 class="input"
                 type="url"
                 required
-                placeholder="https://docs.google.com/... ou link do arquivo na pasta"
+                placeholder="Link do Google Docs/Sheets criado por você na sua pasta (nome: MS-xxx – título – ENTREGA)"
                 value="${esc(ultimaEntrega?.link || '')}"
               />
             </div>
@@ -1007,6 +1151,7 @@ export function renderizarTelaFolha(root, estadoApp, opcoes = {}) {
           </div>
           <div class="ajuda" style="margin-bottom:8px;font-size:12px;color:var(--muted);">
             Qual foi sua atividade principal no dia e quanto tempo em horas dedicou a ela?
+            <div style="font-size:11px;color:var(--muted);margin-top:3px;">💡 <strong>Diário diário:</strong> preencha aqui no fim do dia para manter o progresso transparente.</div>
           </div>
 
           <form id="form-registro-dia" autocomplete="off">
@@ -1117,6 +1262,24 @@ function configurarEventosFolha(root, estadoApp, ctx) {
     aoAbrirEdicaoMissao?.({ missaoExistente: { ...g, id: missaoId } });
   });
 
+  root.querySelector('#btn-voltar-rascunho')?.addEventListener('click', async () => {
+    const ok = window.confirm(
+      `Voltar a missão ${g.codigo} a rascunho?
+Ela some da lista do responsável e fica como rascunho, com o nome dele. Ele já foi avisado da emissão; vale combinar por mensagem.`
+    );
+    if (!ok) return;
+    try {
+      await updateDoc(doc(db, 'equipes', equipeId, 'missoes', missaoId), {
+        emitidaEm: null,
+        versao: 0,
+        camposMudaramUltimaVersao: [],
+      });
+      mostrarAviso(`Missão ${g.codigo} voltou a rascunho.`, 'sucesso');
+    } catch (err) {
+      mostrarAviso('Erro ao voltar a rascunho: ' + err.message, 'erro');
+    }
+  });
+
   root.querySelector('#btn-emitir-rascunho')?.addEventListener('click', async () => {
     try {
       await updateDoc(doc(db, 'equipes', equipeId, 'missoes', missaoId), {
@@ -1157,36 +1320,64 @@ function configurarEventosFolha(root, estadoApp, ctx) {
     }
   });
 
-  // Exemplo didático (toggle)
+  // Exemplo didático (toggle) — exclusivo MS-BOLO e visão do responsável
   root.querySelector('#btn-abrir-exemplo')?.addEventListener('click', () => {
+    uiFolha.missaoOrigemId = missaoId;
     uiFolha.vendoExemploDidatico = true;
-    renderizarTelaFolha(root, estadoApp, { missaoId, aoVoltar, aoAbrirEdicaoMissao, somenteLeitura: true });
-  });
-
-  root.querySelector('#btn-exemplo-bolo')?.addEventListener('click', () => {
-    alternarExemplo('bolo');
-    renderizarTelaFolha(root, estadoApp, { missaoId: 'MS-BOLO', aoVoltar, aoAbrirEdicaoMissao, somenteLeitura: true });
-  });
-
-  root.querySelector('#btn-exemplo-cesta')?.addEventListener('click', () => {
-    alternarExemplo('cesta');
-    renderizarTelaFolha(root, estadoApp, { missaoId: 'MS-000', aoVoltar, aoAbrirEdicaoMissao, somenteLeitura: true });
-  });
-
-  root.querySelector('#btn-toggle-visao-resp')?.addEventListener('click', () => {
-    renderizarTelaFolha(root, { ...estadoApp, papel: 'responsavel' }, { missaoId, aoVoltar, aoAbrirEdicaoMissao, somenteLeitura: true });
-  });
-
-  root.querySelector('#btn-toggle-visao-gest')?.addEventListener('click', () => {
-    renderizarTelaFolha(root, { ...estadoApp, papel: 'gestor' }, { missaoId, aoVoltar, aoAbrirEdicaoMissao, somenteLeitura: true });
+    renderizarTelaFolha(root, { ...estadoApp, papel: 'responsavel' }, {
+      missaoId: 'MS-BOLO',
+      aoVoltar,
+      aoAbrirEdicaoMissao,
+      somenteLeitura: true,
+    });
   });
 
   root.querySelector('#btn-fechar-exemplo')?.addEventListener('click', () => {
     uiFolha.vendoExemploDidatico = false;
+    const idRetorno = uiFolha.missaoOrigemId || (missaoId === 'MS-BOLO' ? null : missaoId);
     if (aoVoltar) {
       aoVoltar();
+    } else if (idRetorno && idRetorno !== 'MS-BOLO') {
+      renderizarTelaFolha(root, estadoApp, {
+        missaoId: idRetorno,
+        aoVoltar,
+        aoAbrirEdicaoMissao,
+        somenteLeitura: false,
+      });
     } else {
-      renderizarTelaFolha(root, estadoApp, { missaoId, aoVoltar, aoAbrirEdicaoMissao, somenteLeitura: false });
+      window.location.reload();
+    }
+  });
+
+  // Ajuste de prazo (responsável): soma dias ao prazo; nunca é automático
+  root.querySelector('#btn-ajustar-prazo')?.addEventListener('click', () => {
+    uiFolha.ajustandoPrazo = !uiFolha.ajustandoPrazo;
+    renderizarTelaFolha(root, estadoApp, { missaoId, aoVoltar, aoAbrirEdicaoMissao });
+  });
+  root.querySelector('#btn-cancelar-ajuste-prazo')?.addEventListener('click', () => {
+    uiFolha.ajustandoPrazo = false;
+    renderizarTelaFolha(root, estadoApp, { missaoId, aoVoltar, aoAbrirEdicaoMissao });
+  });
+  root.querySelector('#form-ajuste-prazo')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const dias = parseInt(root.querySelector('#inp-ajuste-dias').value, 10);
+    const motivo = root.querySelector('#inp-ajuste-motivo').value.trim();
+    if (!Number.isInteger(dias) || dias === 0) {
+      mostrarAviso('Informe um número de dias diferente de zero.', 'erro');
+      return;
+    }
+    try {
+      const novo = { dias, em: new Date().toISOString(), ...(motivo ? { motivo } : {}) };
+      await setDoc(
+        doc(db, 'equipes', equipeId, 'missoes', missaoId, 'responsavel', 'estado'),
+        { ajustesPrazo: [...(r.ajustesPrazo || []), novo] },
+        { merge: true }
+      );
+      uiFolha.ajustandoPrazo = false;
+      mostrarAviso('Ajuste de prazo registrado.', 'sucesso');
+      renderizarTelaFolha(root, estadoApp, { missaoId, aoVoltar, aoAbrirEdicaoMissao });
+    } catch (err) {
+      mostrarAviso('Erro ao registrar o ajuste: ' + err.message, 'erro');
     }
   });
 
@@ -1257,7 +1448,7 @@ function configurarEventosFolha(root, estadoApp, ctx) {
       }
 
       uiFolha.editandoEtapas = false;
-      mostrarAviso('Etapas salvas.', 'sucesso');
+      mostrarAviso('Plano de etapas salvo.', 'sucesso');
     } catch (err) {
       mostrarAviso('Erro ao salvar etapas: ' + err.message, 'erro');
     }
@@ -1355,6 +1546,9 @@ function configurarEventosFolha(root, estadoApp, ctx) {
   root.querySelectorAll('[data-fechar-pendencia]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const pId = btn.getAttribute('data-fechar-pendencia');
+      if (!window.confirm('Tem certeza de que deseja fechar esta pendência? Ela ficará registrada no histórico da missão.')) {
+        return;
+      }
       try {
         await updateDoc(doc(db, 'equipes', equipeId, 'missoes', missaoId, 'pendencias', pId), {
           fechadaEm: hoje,
@@ -1362,6 +1556,20 @@ function configurarEventosFolha(root, estadoApp, ctx) {
         mostrarAviso('Pendência fechada.', 'sucesso');
       } catch (err) {
         mostrarAviso('Erro ao fechar pendência: ' + err.message, 'erro');
+      }
+    });
+  });
+
+  root.querySelectorAll('[data-reabrir-pendencia]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pId = btn.getAttribute('data-reabrir-pendencia');
+      try {
+        await updateDoc(doc(db, 'equipes', equipeId, 'missoes', missaoId, 'pendencias', pId), {
+          fechadaEm: null,
+        });
+        mostrarAviso('Pendência reaberta com sucesso.', 'sucesso');
+      } catch (err) {
+        mostrarAviso('Erro ao reabrir pendência: ' + err.message, 'erro');
       }
     });
   });
@@ -1417,6 +1625,11 @@ function configurarEventosFolha(root, estadoApp, ctx) {
   });
   root.querySelector('#btn-cancelar-entrega')?.addEventListener('click', () => {
     uiFolha.preenchendoEntrega = false;
+    renderizarTelaFolha(root, estadoApp, { missaoId, aoVoltar, aoAbrirEdicaoMissao });
+  });
+
+  root.querySelector('#btn-corrigir-entrega-inline')?.addEventListener('click', () => {
+    uiFolha.preenchendoEntrega = true;
     renderizarTelaFolha(root, estadoApp, { missaoId, aoVoltar, aoAbrirEdicaoMissao });
   });
 
